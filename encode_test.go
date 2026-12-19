@@ -142,6 +142,7 @@ func externalRefsSBOM() *SBOM {
 	s.Packages[0].ExternalRefs = append(s.Packages[0].ExternalRefs,
 		ExternalRef{Category: "vcs", Type: "vcs", Locator: "https://github.com/lodash/lodash"},
 		ExternalRef{Category: "website", Type: "website", Locator: "https://lodash.com"},
+		ExternalRef{Category: "source-distribution", Type: "source-distribution", Locator: "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"},
 		ExternalRef{Category: "SECURITY", Type: "cpe23Type", Locator: "cpe:2.3:a:lodash:lodash:4.17.21:*:*:*:*:*:*:*"},
 		ExternalRef{Category: "other", Type: "other", Locator: ""},
 	)
@@ -156,6 +157,10 @@ func TestEncodeCycloneDXExternalReferences(t *testing.T) {
 	var bom cdxBOM
 	if err := json.Unmarshal(buf.Bytes(), &bom); err != nil {
 		t.Fatalf("Unmarshal: %v\n%s", err, buf.String())
+	}
+	// A new SBOM is written as 1.5, which has no source-distribution type.
+	if bom.SpecVersion != "1.5" {
+		t.Fatalf("specVersion = %q, want 1.5", bom.SpecVersion)
 	}
 	want := []cdxExtRef{
 		{Type: "vcs", URL: "https://github.com/lodash/lodash"},
@@ -178,13 +183,15 @@ func TestEncodeCycloneDXExternalReferences(t *testing.T) {
 
 func TestEncodeCycloneDXExternalReferencesRoundTrip(t *testing.T) {
 	in := `{
-	  "bomFormat":"CycloneDX","specVersion":"1.6",
+	  "bomFormat":"CycloneDX","specVersion":"1.7",
 	  "components":[{
 	    "type":"library","name":"lodash","version":"4.17.21",
 	    "purl":"pkg:npm/lodash@4.17.21",
 	    "externalReferences":[
 	      {"type":"vcs","url":"https://github.com/lodash/lodash"},
-	      {"type":"issue-tracker","url":"https://github.com/lodash/lodash/issues"}
+	      {"type":"issue-tracker","url":"https://github.com/lodash/lodash/issues"},
+	      {"type":"source-distribution","url":"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz"},
+	      {"type":"patent","url":"https://patents.example.com/US0000001"}
 	    ]
 	  }]
 	}`
@@ -192,10 +199,27 @@ func TestEncodeCycloneDXExternalReferencesRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Parse: %v", err)
 	}
-	for _, f := range []Format{FormatCycloneDXJSON, FormatCycloneDXXML} {
-		t.Run(formatName(f), func(t *testing.T) {
+	if len(src.Packages) != 1 || !slices.ContainsFunc(src.Packages[0].ExternalRefs, func(r ExternalRef) bool { return r.Type == "patent" }) {
+		t.Fatalf("parsed packages = %#v, want lodash with its patent reference", src.Packages)
+	}
+	tests := []struct {
+		format Format
+		types  []string
+	}{
+		{FormatCycloneDXJSON, []string{"purl", "vcs", "issue-tracker", "source-distribution", "patent"}},
+		// XML is always written with the 1.5 namespace.
+		{FormatCycloneDXXML, []string{"purl", "vcs", "issue-tracker"}},
+	}
+	for _, tt := range tests {
+		t.Run(formatName(tt.format), func(t *testing.T) {
+			var want []ExternalRef
+			for _, r := range src.Packages[0].ExternalRefs {
+				if slices.Contains(tt.types, r.Type) {
+					want = append(want, r)
+				}
+			}
 			var buf bytes.Buffer
-			if err := Encode(&buf, src, f); err != nil {
+			if err := Encode(&buf, src, tt.format); err != nil {
 				t.Fatalf("Encode: %v", err)
 			}
 			out, err := Parse(buf.Bytes())
@@ -205,8 +229,8 @@ func TestEncodeCycloneDXExternalReferencesRoundTrip(t *testing.T) {
 			if len(out.Packages) != 1 {
 				t.Fatalf("Packages = %d, want 1\n%s", len(out.Packages), buf.String())
 			}
-			if !slices.Equal(out.Packages[0].ExternalRefs, src.Packages[0].ExternalRefs) {
-				t.Errorf("ExternalRefs = %#v, want %#v", out.Packages[0].ExternalRefs, src.Packages[0].ExternalRefs)
+			if !slices.Equal(out.Packages[0].ExternalRefs, want) {
+				t.Errorf("ExternalRefs = %#v, want %#v", out.Packages[0].ExternalRefs, want)
 			}
 		})
 	}
@@ -230,6 +254,9 @@ func TestEncodeCycloneDXXMLExternalReferences(t *testing.T) {
 	}
 	if strings.Contains(out, "cpe23Type") {
 		t.Errorf("CPE reference written as a CycloneDX external reference:\n%s", out)
+	}
+	if strings.Contains(out, "source-distribution") {
+		t.Errorf("1.6 reference type written to a 1.5 document:\n%s", out)
 	}
 }
 
