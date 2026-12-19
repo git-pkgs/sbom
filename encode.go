@@ -107,8 +107,45 @@ func packageToCDX(p *Package) cdxComponent {
 			c.Properties[i] = cdxProperty(p.Properties[i])
 		}
 	}
+	c.ExternalReferences = externalRefsToCDX(p.ExternalRefs)
 	c.Pedigree = ancestorsToCDX(p.Ancestors)
 	return c
+}
+
+// cdxExternalReferenceTypes is the CycloneDX 1.6 externalReference type
+// vocabulary.
+var cdxExternalReferenceTypes = map[string]bool{
+	"vcs": true, "issue-tracker": true, "website": true, "advisories": true,
+	"bom": true, "mailing-list": true, "social": true, "chat": true,
+	"documentation": true, "support": true, "source-distribution": true,
+	"distribution": true, "distribution-intake": true, "license": true,
+	"build-meta": true, "build-system": true, "release-notes": true,
+	"security-contact": true, "model-card": true, "log": true,
+	"configuration": true, "evidence": true, "formulation": true,
+	"attestation": true, "threat-model": true, "adversary-model": true,
+	"risk-assessment": true, "vulnerability-assertion": true,
+	"exploitability-statement": true, "pentest-report": true,
+	"static-analysis-report": true, "dynamic-analysis-report": true,
+	"runtime-analysis-report": true, "component-analysis-report": true,
+	"maturity-report": true, "certification-report": true,
+	"codified-infrastructure": true, "quality-metrics": true, "poam": true,
+	"electronic-signature": true, "digital-signature": true, "rfc-9116": true,
+	"other": true,
+}
+
+// externalRefsToCDX keeps the references that have a CycloneDX
+// externalReference type. The PURL is written to the component's purl field,
+// and references such as SPDX CPEs have no CycloneDX type, so both are left
+// out rather than emitted with a type the schema rejects.
+func externalRefsToCDX(refs []ExternalRef) []cdxExtRef {
+	var out []cdxExtRef
+	for _, r := range refs {
+		if r.Locator == "" || !cdxExternalReferenceTypes[r.Type] {
+			continue
+		}
+		out = append(out, cdxExtRef{Type: r.Type, URL: r.Locator})
+	}
+	return out
 }
 
 // ancestorsToCDX emits ancestors without bom-refs so they cannot collide with

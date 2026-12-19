@@ -137,6 +137,102 @@ func TestEncodeCycloneDXXML(t *testing.T) {
 	}
 }
 
+func externalRefsSBOM() *SBOM {
+	s := sampleSBOM()
+	s.Packages[0].ExternalRefs = append(s.Packages[0].ExternalRefs,
+		ExternalRef{Category: "vcs", Type: "vcs", Locator: "https://github.com/lodash/lodash"},
+		ExternalRef{Category: "website", Type: "website", Locator: "https://lodash.com"},
+		ExternalRef{Category: "SECURITY", Type: "cpe23Type", Locator: "cpe:2.3:a:lodash:lodash:4.17.21:*:*:*:*:*:*:*"},
+		ExternalRef{Category: "other", Type: "other", Locator: ""},
+	)
+	return s
+}
+
+func TestEncodeCycloneDXExternalReferences(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Encode(&buf, externalRefsSBOM(), FormatCycloneDXJSON); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	var bom cdxBOM
+	if err := json.Unmarshal(buf.Bytes(), &bom); err != nil {
+		t.Fatalf("Unmarshal: %v\n%s", err, buf.String())
+	}
+	want := []cdxExtRef{
+		{Type: "vcs", URL: "https://github.com/lodash/lodash"},
+		{Type: "website", URL: "https://lodash.com"},
+	}
+	for _, c := range bom.Components {
+		if c.Name != "lodash" {
+			continue
+		}
+		if !slices.Equal(c.ExternalReferences, want) {
+			t.Errorf("externalReferences = %#v, want %#v", c.ExternalReferences, want)
+		}
+		if c.PURL != "pkg:npm/lodash@4.17.21" {
+			t.Errorf("purl = %q", c.PURL)
+		}
+		return
+	}
+	t.Fatalf("lodash not encoded:\n%s", buf.String())
+}
+
+func TestEncodeCycloneDXExternalReferencesRoundTrip(t *testing.T) {
+	in := `{
+	  "bomFormat":"CycloneDX","specVersion":"1.6",
+	  "components":[{
+	    "type":"library","name":"lodash","version":"4.17.21",
+	    "purl":"pkg:npm/lodash@4.17.21",
+	    "externalReferences":[
+	      {"type":"vcs","url":"https://github.com/lodash/lodash"},
+	      {"type":"issue-tracker","url":"https://github.com/lodash/lodash/issues"}
+	    ]
+	  }]
+	}`
+	src, err := Parse([]byte(in))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, f := range []Format{FormatCycloneDXJSON, FormatCycloneDXXML} {
+		t.Run(formatName(f), func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := Encode(&buf, src, f); err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			out, err := Parse(buf.Bytes())
+			if err != nil {
+				t.Fatalf("Parse: %v\n%s", err, buf.String())
+			}
+			if len(out.Packages) != 1 {
+				t.Fatalf("Packages = %d, want 1\n%s", len(out.Packages), buf.String())
+			}
+			if !slices.Equal(out.Packages[0].ExternalRefs, src.Packages[0].ExternalRefs) {
+				t.Errorf("ExternalRefs = %#v, want %#v", out.Packages[0].ExternalRefs, src.Packages[0].ExternalRefs)
+			}
+		})
+	}
+}
+
+func TestEncodeCycloneDXXMLExternalReferences(t *testing.T) {
+	var buf bytes.Buffer
+	if err := Encode(&buf, externalRefsSBOM(), FormatCycloneDXXML); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{
+		`<reference type="vcs">`,
+		`<url>https://github.com/lodash/lodash</url>`,
+		`<reference type="website">`,
+		`<url>https://lodash.com</url>`,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "cpe23Type") {
+		t.Errorf("CPE reference written as a CycloneDX external reference:\n%s", out)
+	}
+}
+
 func TestEncodeSPDXNoEnvelopeFields(t *testing.T) {
 	var buf bytes.Buffer
 	if err := Encode(&buf, sampleSBOM(), FormatSPDXJSON); err != nil {
