@@ -32,9 +32,10 @@ const (
 func Encode(w io.Writer, s *SBOM, f Format) error {
 	switch f {
 	case FormatCycloneDXJSON:
-		return jsonEncode(w, buildCycloneDX(s))
+		return jsonEncode(w, buildCycloneDX(s, firstNonEmpty(s.SpecVersion, cdxSpecVersion)))
 	case FormatCycloneDXXML:
-		bom := buildCycloneDX(s)
+		// The XML is always written with the cdxXMLNS (1.5) namespace.
+		bom := buildCycloneDX(s, cdxSpecVersion)
 		if _, err := io.WriteString(w, xml.Header); err != nil {
 			return err
 		}
@@ -55,10 +56,10 @@ func jsonEncode(w io.Writer, v any) error {
 
 func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
 
-func buildCycloneDX(s *SBOM) *cdxBOM {
+func buildCycloneDX(s *SBOM, specVersion string) *cdxBOM {
 	bom := &cdxBOM{
 		BOMFormat:    cdxBOMFormat,
-		SpecVersion:  firstNonEmpty(s.SpecVersion, cdxSpecVersion),
+		SpecVersion:  specVersion,
 		BOMVersion:   1,
 		SerialNumber: s.Document.ID,
 		Metadata: &cdxMetadata{
@@ -82,13 +83,13 @@ func buildCycloneDX(s *SBOM) *cdxBOM {
 	if len(s.Packages) > 0 {
 		bom.Components = make([]cdxComponent, len(s.Packages))
 		for i := range s.Packages {
-			bom.Components[i] = packageToCDX(&s.Packages[i])
+			bom.Components[i] = packageToCDX(&s.Packages[i], specVersion)
 		}
 	}
 	return bom
 }
 
-func packageToCDX(p *Package) cdxComponent {
+func packageToCDX(p *Package, specVersion string) cdxComponent {
 	purl := p.PURL()
 	c := cdxComponent{
 		BOMRef:      firstNonEmpty(p.ID, purl),
@@ -107,8 +108,77 @@ func packageToCDX(p *Package) cdxComponent {
 			c.Properties[i] = cdxProperty(p.Properties[i])
 		}
 	}
+	c.ExternalReferences = externalRefsToCDX(p.ExternalRefs, specVersion)
 	c.Pedigree = ancestorsToCDX(p.Ancestors)
 	return c
+}
+
+// cdxExternalReferenceTypes is the CycloneDX 1.7 externalReference type
+// vocabulary, mapped to the spec version that added each type. An empty
+// version means the type is already in 1.5.
+var cdxExternalReferenceTypes = map[string]string{
+	"vcs": "", "issue-tracker": "", "website": "", "advisories": "",
+	"bom": "", "mailing-list": "", "social": "", "chat": "",
+	"documentation": "", "support": "", "distribution": "",
+	"distribution-intake": "", "license": "", "build-meta": "",
+	"build-system": "", "release-notes": "", "security-contact": "",
+	"model-card": "", "log": "", "configuration": "", "evidence": "",
+	"formulation": "", "attestation": "", "threat-model": "",
+	"adversary-model": "", "risk-assessment": "",
+	"vulnerability-assertion": "", "exploitability-statement": "",
+	"pentest-report": "", "static-analysis-report": "",
+	"dynamic-analysis-report": "", "runtime-analysis-report": "",
+	"component-analysis-report": "", "maturity-report": "",
+	"certification-report": "", "codified-infrastructure": "",
+	"quality-metrics": "", "poam": "", "other": "",
+	"source-distribution": "1.6", "electronic-signature": "1.6",
+	"digital-signature": "1.6", "rfc-9116": "1.6",
+	"patent": "1.7", "patent-family": "1.7", "patent-assertion": "1.7",
+	"citation": "1.7",
+}
+
+// externalRefsToCDX keeps the references whose type exists in the given
+// CycloneDX spec version. The PURL is written to the component's purl field,
+// and references such as SPDX CPEs have no CycloneDX type, so both are left
+// out rather than emitted with a type the schema rejects.
+func externalRefsToCDX(refs []ExternalRef, specVersion string) []cdxExtRef {
+	var out []cdxExtRef
+	for _, r := range refs {
+		added, known := cdxExternalReferenceTypes[r.Type]
+		if r.Locator == "" || !known || !cdxVersionAtLeast(specVersion, added) {
+			continue
+		}
+		out = append(out, cdxExtRef{Type: r.Type, URL: r.Locator})
+	}
+	return out
+}
+
+// cdxVersionAtLeast reports whether CycloneDX spec version v is at least
+// version want. An empty want always matches; a v that is not a
+// major.minor number matches only an empty want.
+func cdxVersionAtLeast(v, want string) bool {
+	if want == "" {
+		return true
+	}
+	vMajor, vMinor, ok := parseCDXVersion(v)
+	if !ok {
+		return false
+	}
+	wantMajor, wantMinor, ok := parseCDXVersion(want)
+	if !ok {
+		return false
+	}
+	return vMajor > wantMajor || (vMajor == wantMajor && vMinor >= wantMinor)
+}
+
+func parseCDXVersion(v string) (major, minor int, ok bool) {
+	majorText, minorText, found := strings.Cut(v, ".")
+	if !found {
+		return 0, 0, false
+	}
+	major, majorErr := strconv.Atoi(majorText)
+	minor, minorErr := strconv.Atoi(minorText)
+	return major, minor, majorErr == nil && minorErr == nil
 }
 
 // ancestorsToCDX emits ancestors without bom-refs so they cannot collide with
