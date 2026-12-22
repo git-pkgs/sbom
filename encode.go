@@ -32,7 +32,11 @@ const (
 func Encode(w io.Writer, s *SBOM, f Format) error {
 	switch f {
 	case FormatCycloneDXJSON:
-		return jsonEncode(w, buildCycloneDX(s, firstNonEmpty(s.SpecVersion, cdxSpecVersion)))
+		specVersion := cdxSpecVersion
+		if sourceType(s) == TypeCycloneDX {
+			specVersion = firstNonEmpty(s.SpecVersion, cdxSpecVersion)
+		}
+		return jsonEncode(w, buildCycloneDX(s, specVersion))
 	case FormatCycloneDXXML:
 		// The XML is always written with the cdxXMLNS (1.5) namespace.
 		bom := buildCycloneDX(s, cdxSpecVersion)
@@ -58,13 +62,15 @@ func nowUTC() string { return time.Now().UTC().Format(time.RFC3339) }
 
 func buildCycloneDX(s *SBOM, specVersion string) *cdxBOM {
 	bom := &cdxBOM{
-		BOMFormat:    cdxBOMFormat,
-		SpecVersion:  specVersion,
-		BOMVersion:   1,
-		SerialNumber: s.Document.ID,
+		BOMFormat:   cdxBOMFormat,
+		SpecVersion: specVersion,
+		BOMVersion:  1,
 		Metadata: &cdxMetadata{
 			Timestamp: firstNonEmpty(s.Document.Created, nowUTC()),
 		},
+	}
+	if sourceType(s) == TypeCycloneDX {
+		bom.SerialNumber = s.Document.ID
 	}
 	if c := s.Document.Component; c.Name != "" {
 		bom.Metadata.Component = &cdxComponent{
@@ -233,14 +239,18 @@ func cdxPackageType(packageType string) string {
 
 func buildSPDX(s *SBOM) *spdxDoc {
 	doc := &spdxDoc{
-		SPDXVersion:       firstNonEmpty(s.SpecVersion, spdxSpecVersion),
-		SPDXID:            firstNonEmpty(s.Document.ID, spdxDocID),
+		SPDXVersion:       spdxSpecVersion,
+		SPDXID:            spdxDocID,
 		Name:              s.Document.Name,
 		DataLicense:       firstNonEmpty(s.Document.DataLicense, "CC0-1.0"),
 		DocumentNamespace: s.Document.Namespace,
 		CreationInfo: &spdxCreationInfo{
 			Created: firstNonEmpty(s.Document.Created, nowUTC()),
 		},
+	}
+	if sourceType(s) == TypeSPDX {
+		doc.SPDXVersion = firstNonEmpty(s.SpecVersion, spdxSpecVersion)
+		doc.SPDXID = firstNonEmpty(s.Document.ID, spdxDocID)
 	}
 	creatorCount := len(s.Document.Creators)
 	if s.Document.Supplier != "" {
@@ -381,6 +391,12 @@ func packageToSPDX(p *Package, i int) spdxPackage {
 		}}
 	}
 	return sp
+}
+
+// sourceType is the format s was parsed from, or built for with New. The
+// spec version and document ID are only written back in that format.
+func sourceType(s *SBOM) Type {
+	return Type(firstNonEmpty(string(s.Document.Type), string(s.Type)))
 }
 
 func firstNonEmpty(a, b string) string {

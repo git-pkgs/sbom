@@ -584,3 +584,72 @@ func xmlAttr(start xml.StartElement, name string) string {
 	}
 	return ""
 }
+
+func TestEncodeWritesOutputFormatSpecVersionAndID(t *testing.T) {
+	const serial = "urn:uuid:3e671687-395b-41f5-a30f-a58921a69b79"
+	spdx := `{"spdxVersion":"SPDX-2.2","SPDXID":"SPDXRef-DOCUMENT","name":"x","packages":[{"SPDXID":"SPDXRef-a","name":"a","versionInfo":"1"}]}`
+	cdx := `{"bomFormat":"CycloneDX","specVersion":"1.6","serialNumber":"` + serial + `","version":1,"components":[{"type":"library","name":"a","version":"1"}]}`
+	built := New(TypeCycloneDX)
+	built.SpecVersion = "1.6"
+	built.Document = Document{ID: serial}
+	built.AddPackage(Package{Name: "a", Version: "1"})
+
+	tests := []struct {
+		name   string
+		in     *SBOM
+		format Format
+		want   map[string]any // JSON key -> value; nil means the key is absent
+	}{
+		{"spdx to cyclonedx", parseString(t, spdx), FormatCycloneDXJSON,
+			map[string]any{"specVersion": "1.5", "serialNumber": nil}},
+		{"cyclonedx to spdx", parseString(t, cdx), FormatSPDXJSON,
+			map[string]any{"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT"}},
+		{"cyclonedx to cyclonedx", parseString(t, cdx), FormatCycloneDXJSON,
+			map[string]any{"specVersion": "1.6", "serialNumber": serial}},
+		{"spdx to spdx", parseString(t, spdx), FormatSPDXJSON,
+			map[string]any{"spdxVersion": "SPDX-2.2", "SPDXID": "SPDXRef-DOCUMENT"}},
+		{"built with New to cyclonedx", built, FormatCycloneDXJSON,
+			map[string]any{"specVersion": "1.6", "serialNumber": serial}},
+		{"built with New to spdx", built, FormatSPDXJSON,
+			map[string]any{"spdxVersion": "SPDX-2.3", "SPDXID": "SPDXRef-DOCUMENT"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := Encode(&buf, tt.in, tt.format); err != nil {
+				t.Fatalf("Encode: %v", err)
+			}
+			var m map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			for key, want := range tt.want {
+				if got, ok := m[key]; want == nil && ok {
+					t.Errorf("%s = %v, want it absent", key, got)
+				} else if want != nil && got != want {
+					t.Errorf("%s = %v, want %v", key, got, want)
+				}
+			}
+		})
+	}
+}
+
+func TestEncodeCycloneDXXMLFromSPDXHasNoSerialNumber(t *testing.T) {
+	s := parseString(t, `{"spdxVersion":"SPDX-2.3","SPDXID":"SPDXRef-DOCUMENT","name":"x","packages":[{"SPDXID":"SPDXRef-a","name":"a","versionInfo":"1"}]}`)
+	var buf bytes.Buffer
+	if err := Encode(&buf, s, FormatCycloneDXXML); err != nil {
+		t.Fatalf("Encode: %v", err)
+	}
+	if strings.Contains(buf.String(), "serialNumber") {
+		t.Errorf("serialNumber written from an SPDX document ID:\n%s", buf.String())
+	}
+}
+
+func parseString(t *testing.T, input string) *SBOM {
+	t.Helper()
+	s, err := Parse([]byte(input))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	return s
+}
